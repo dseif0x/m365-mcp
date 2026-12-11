@@ -393,7 +393,13 @@ def test_calendar_list_uses_calendarview():
     c = make_client([find_item_response([ev])])
     out = OwaCalendarClient(c).list_events("2026-12-11T00:00:00Z", "2026-12-12T00:00:00Z")
     body = c._http.posts[0]["json"]["Body"]
-    assert body["CalendarView"]["StartDate"] == "2026-12-11T00:00:00Z"
+    # The CalendarView is a paging view: it must be under "Paging" (not a
+    # top-level "CalendarView" key, which the server ignores -> returns recurring
+    # masters at their original dates instead of occurrences in the window).
+    assert "CalendarView" not in body
+    assert body["Paging"]["__type"] == "CalendarView:#Exchange"
+    assert body["Paging"]["StartDate"] == "2026-12-11T00:00:00Z"
+    assert body["Paging"]["EndDate"] == "2026-12-12T00:00:00Z"
     assert out[0]["organizer"] == "Ann <ann@x.com>"
     assert out[0]["location"] == "Room 1"
 

@@ -294,3 +294,29 @@ def _first_item(body: dict) -> dict | None:
         if items:
             return items[0]
     return None
+
+
+def mail_event(s: dict, folder: str, body: str | None = None) -> dict:
+    """A `mail.received` plugin event from an OWA summary — identical shape to
+    :func:`m365_mcp.mail.event_from_message`, so the hub/agents can't tell the
+    backends apart. `body` (full text, from GetItem) is used when available;
+    otherwise the conversation preview."""
+    from .util import dedupe_key, rfc3339, trim
+
+    mid = s.get("message_id") or s["id"]
+    head = f"From: {s.get('from')}\nTo: {', '.join(s.get('to') or [])}\n"
+    if s.get("cc"):
+        head += f"Cc: {', '.join(s['cc'])}\n"
+    head += f"Subject: {s.get('subject')}\nDate: {s.get('received')}\n\n"
+    text = head + trim((body if body is not None else (s.get("preview") or "")), 4000)
+    return {
+        "type": "mail.received",
+        "dedupe_key": dedupe_key("mail:", mid),
+        "subject": s.get("subject"),
+        "text": text,
+        "data": {"folder": folder, "id": s["id"], "message_id": s.get("message_id"),
+                 "from": s.get("from"), "to": s.get("to") or [], "cc": s.get("cc") or [],
+                 "subject": s.get("subject"), "has_attachments": s.get("has_attachments"),
+                 "web_link": s.get("web_link")},
+        "occurred_at": rfc3339(s.get("received") or ""),
+    }
