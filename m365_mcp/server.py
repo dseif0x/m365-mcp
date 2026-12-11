@@ -5,6 +5,7 @@ Auth is delegated: a one-time `python -m m365_mcp login` stores a refresh token
 in the cache file; the server refreshes access tokens silently. See auth.py."""
 from __future__ import annotations
 
+import functools
 import logging
 
 import uvicorn
@@ -45,7 +46,13 @@ class BearerAuth(BaseHTTPMiddleware):
 
 def _guard(fn):
     """Turns auth/backend failures into clean MCP tool errors instead of stack
-    traces, so the agent sees a readable message."""
+    traces, so the agent sees a readable message.
+
+    Uses functools.wraps so the wrapper keeps `fn`'s real signature (via
+    `__wrapped__`): FastMCP introspects it to build each tool's input schema, and
+    a bare `def wrapped(*args, **kwargs)` would expose meaningless `args`/`kwargs`
+    params and make every tool call fail."""
+    @functools.wraps(fn)
     def wrapped(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
@@ -53,8 +60,6 @@ def _guard(fn):
             raise RuntimeError(f"not signed in to Microsoft 365: {e}") from None
         except (GraphError, OwaError) as e:
             raise RuntimeError(str(e)) from None
-    wrapped.__name__ = fn.__name__
-    wrapped.__doc__ = fn.__doc__
     return wrapped
 
 
