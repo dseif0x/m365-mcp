@@ -55,7 +55,10 @@ class Config:
     # Which backend the mail/calendar/contacts tools use: "graph" (default) or
     # "owa" (outlook.office.com service.svc, captured-session auth).
     backend: str = "graph"
-    owa_base: str = OWA_BASE
+    # Empty = use the host from the captured session (the browser's own host,
+    # e.g. outlook.cloud.microsoft for the new Outlook). Set OWA_BASE only to
+    # force a different host than the capture came from.
+    owa_base: str = ""
     owa_session_path: str = "/data/owa_session.json"
     owa_anchor_mailbox: str = ""        # X-AnchorMailbox; defaults to the captured one
     # Comma-separated list of MCP tools to disable, e.g. "mail_send".
@@ -126,7 +129,7 @@ class Config:
             scopes=tuple(scopes),
             enable_channels=enable_channels,
             backend=os.environ.get("M365_BACKEND", "").strip().lower() or "graph",
-            owa_base=os.environ.get("OWA_BASE", "").strip() or OWA_BASE,
+            owa_base=os.environ.get("OWA_BASE", "").strip(),
             owa_session_path=os.environ.get("OWA_SESSION", "").strip() or "/data/owa_session.json",
             owa_anchor_mailbox=os.environ.get("OWA_ANCHOR_MAILBOX", "").strip(),
             disabled_tools=csv("M365_MCP_DISABLED_TOOLS"),

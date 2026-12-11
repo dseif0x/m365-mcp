@@ -85,12 +85,20 @@ kubectl -n mcp exec -i deploy/m365-mcp-tu -- python -m m365_mcp owa-capture < re
 kubectl -n mcp exec -it deploy/m365-mcp-tu -- python -m m365_mcp owa-check
 ```
 
-**Which host?** Set `OWA_BASE` to the **token's audience** (`aud`), not the UI
-host. `owa-capture` prints the decoded `aud` and warns if `OWA_BASE` disagrees.
-For the new Outlook the UI is `outlook.cloud.microsoft` but the token audience —
-and so the `service.svc` host — is usually still `https://outlook.office.com`
-(the default). The new client is typically bearer-only (no `X-OWA-CANARY`), which
-the client handles.
+**Which host?** By default the backend talks to the **host your capture came
+from** (so the session cookies apply) — for the new Outlook that is
+`outlook.cloud.microsoft`, whose `service.svc` accepts a token whose audience is
+`outlook.office.com` (the browser does exactly this; the client is bearer-only,
+no `X-OWA-CANARY`). Set `OWA_BASE` only to force a different host. `owa-capture`
+prints the decoded token `aud` for reference.
+
+**Classic vs new Outlook actions.** The request shapes are taken from real
+new-Outlook traffic: `RequestServerVersion` is `V2018_01_08` (override with
+`OWA_REQUEST_VERSION`), FieldURIs are enum names (`Subject`, `FolderDisplayName`),
+folders use `FindFolder`, and the message list uses `FindConversation` (what the
+new client issues). Reading a message, send/reply, move and flag use
+`GetItem`/`CreateItem`/`MoveItem`/`UpdateItem`; calendar and contacts use
+`FindItem` on their folders. Run `owa-check` to confirm against the live mailbox.
 
 Tokens last ~1 hour and cookies longer; when the session expires a tool returns a
 clear "re-capture" error and you re-run `owa-capture`. (This is Strategy A — the
@@ -126,7 +134,8 @@ Requests need `Authorization: Bearer <MCP_BEARER_TOKEN>`; `/healthz` is open.
 | `M365_BACKEND` | `graph` | `graph` or `owa` (outlook.office.com `service.svc`) |
 | `OWA_SESSION` | `/data/owa_session.json` | captured OWA session file (OWA backend) |
 | `OWA_ANCHOR_MAILBOX` | — | `X-AnchorMailbox` SMTP, if not captured (OWA backend) |
-| `OWA_BASE` | `https://outlook.office.com` | OWA host (OWA backend) |
+| `OWA_BASE` | captured host | force a `service.svc` host (else the capture's own host) |
+| `OWA_REQUEST_VERSION` | `V2018_01_08` | EWS `RequestServerVersion` string (OWA backend) |
 
 ### MCP tools
 

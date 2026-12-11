@@ -1,30 +1,41 @@
 """Outlook mail over the OWA ``service.svc`` gateway (EWS-JSON).
 
-Mirrors :class:`m365_mcp.mail.MailClient` method-for-method and returns the same
-summary dicts, so the MCP mail tools work unchanged when ``M365_BACKEND=owa``.
+Mirrors :class:`m365_mcp.mail.MailClient` and returns the same summary dicts, so
+the MCP mail tools work unchanged when ``M365_BACKEND=owa``.
 
-Where the Graph client used ``$filter``/``$search``, this uses EWS: ``FindFolder``
-and ``FindItem`` with a KQL ``QueryString`` (``from:``, ``subject:``, ``isread:no``)
-— far more robust than hand-built EWS ``Restriction`` JSON — ``GetItem`` for a
-full message, and ``CreateItem``/``MoveItem``/``UpdateItem`` for send/move/flag.
+Wire shapes here were taken from a real new-Outlook (outlook.cloud.microsoft)
+HAR capture:
+  * folders  -> ``FindFolder`` (IdOnly + enum FieldURIs + IndexedPageView),
+  * messages -> ``FindConversation`` (the list view the new client uses; returns
+    ``Body.Conversations[]`` with per-message ``ItemIds``),
+  * one message/body -> ``GetItem`` on an ItemId.
+Note OWA's JSON FieldURIs are enum names WITHOUT the ``item:``/``folder:`` prefix
+(e.g. ``Subject``, ``FolderDisplayName``), unlike SOAP EWS.
 """
 from __future__ import annotations
 
-from .owa import OwaClient, OwaError, distinguished_folder, envelope, folder_id, item_id, prop, t
+from .owa import (
+    OwaClient, OwaError, distinguished_folder, envelope, folder_id, item_id, prop, t,
+)
 from .util import html_to_text
 
-# Fields asked for in a message summary (cheap: no body).
+# Per-message summary fields (enum FieldURIs; no "item:"/"message:" prefix).
 SUMMARY_PROPS = [
-    "item:Subject", "item:DateTimeReceived", "message:From", "message:ToRecipients",
-    "message:CcRecipients", "message:IsRead", "item:HasAttachments",
-    "message:InternetMessageId",
+    "Subject", "DateTimeReceived", "From", "ToRecipients", "CcRecipients",
+    "IsRead", "HasAttachments", "InternetMessageId",
 ]
-# A message id is only useful downstream with its ChangeKey for edits; IdOnly
-# plus these additional props is what FindItem returns per row.
 FIND_ITEM_SHAPE = {
     "__type": t("ItemResponseShape"),
     "BaseShape": "IdOnly",
     "AdditionalProperties": [prop(p) for p in SUMMARY_PROPS],
+}
+# Folder list: exactly the FieldURIs the browser asks for.
+FOLDER_PROPS = ["FolderDisplayName", "FolderClass", "TotalCount", "UnreadCount",
+                "ChildFolderCount", "ParentFolderId"]
+FOLDER_SHAPE = {
+    "__type": t("FolderResponseShape"),
+    "BaseShape": "IdOnly",
+    "AdditionalProperties": [prop(p) for p in FOLDER_PROPS],
 }
 
 
@@ -51,11 +62,11 @@ def _body_text(body: dict | None) -> str:
 
 
 def summary(item: dict) -> dict:
-    """Same keys as :func:`m365_mcp.mail.summary`, from an EWS item."""
-    iid = (item.get("ItemId") or {})
+    """Summary of a single EWS message item (GetItem / FindItem)."""
+    iid = item.get("ItemId") or {}
     return {
         "id": iid.get("Id"),
-        "change_key": iid.get("ChangeKey"),  # extra; harmless to the tools
+        "change_key": iid.get("ChangeKey"),
         "subject": item.get("Subject") or "(no subject)",
         "from": _mailbox(item.get("From")),
         "to": _mailboxes(item.get("ToRecipients")),
@@ -64,8 +75,32 @@ def summary(item: dict) -> dict:
         "is_read": item.get("IsRead"),
         "has_attachments": item.get("HasAttachments"),
         "preview": (item.get("Preview") or "").strip() or None,
-        "web_link": None,  # EWS has no webLink; OWA deep-links aren't stable
+        "web_link": None,
         "message_id": item.get("InternetMessageId"),
+    }
+
+
+def conversation_summary(conv: dict) -> dict:
+    """Summary of a FindConversation row. ``id`` is the most-recent message's
+    ItemId (so mail_get works on it); the conversation is kept for reference."""
+    item_ids = conv.get("ItemIds") or []
+    latest = item_ids[-1] if item_ids else {}
+    return {
+        "id": latest.get("Id") or (conv.get("ConversationId") or {}).get("Id"),
+        "change_key": latest.get("ChangeKey"),
+        "conversation_id": (conv.get("ConversationId") or {}).get("Id"),
+        "item_ids": [i.get("Id") for i in item_ids],
+        "subject": conv.get("ConversationTopic") or "(no subject)",
+        "from": _mailbox(conv.get("LastSender")),
+        "to": [],
+        "cc": [],
+        "received": conv.get("LastDeliveryTime"),
+        "is_read": (conv.get("UnreadCount") or 0) == 0,
+        "has_attachments": conv.get("HasAttachments"),
+        "preview": (conv.get("Preview") or "").strip() or None,
+        "message_count": conv.get("MessageCount"),
+        "web_link": None,
+        "message_id": None,
     }
 
 
@@ -73,11 +108,14 @@ class OwaMailClient:
     def __init__(self, owa: OwaClient):
         self._o = owa
 
-    # ---- folders -------------------------------------------------------
+    # ---- folders (FindFolder — capture-verified) -----------------------
     def list_folders(self) -> list[dict]:
         req = envelope("FindFolderRequest", {
-            "FolderShape": {"__type": t("FolderResponseShape"), "BaseShape": "Default"},
+            "FolderShape": FOLDER_SHAPE,
+            "Paging": {"__type": t("IndexedPageView"), "BasePoint": "Beginning",
+                       "Offset": 0, "MaxEntriesReturned": 1000},
             "ParentFolderIds": [distinguished_folder("msgfolderroot")],
+            "ShapeName": "Folder",
             "Traversal": "Deep",
         })
         body = self._o.action("FindFolder", req)
@@ -85,8 +123,9 @@ class OwaMailClient:
         folders = (((msgs[0] if msgs else {}).get("RootFolder") or {}).get("Folders")) or []
         out = []
         for f in folders:
-            if f.get("FolderClass") and not str(f["FolderClass"]).startswith("IPF.Note"):
-                continue  # mail folders only (skip calendar/contacts/task folders)
+            cls = f.get("FolderClass") or ""
+            if cls and not cls.startswith("IPF.Note"):
+                continue  # mail folders only
             out.append({
                 "id": (f.get("FolderId") or {}).get("Id"),
                 "name": f.get("DisplayName"),
@@ -95,10 +134,34 @@ class OwaMailClient:
             })
         return out
 
-    # ---- search --------------------------------------------------------
+    # ---- message list (FindConversation — capture-verified) ------------
     def search(self, folder: str = "Inbox", unread: bool = False, from_: str | None = None,
                subject: str | None = None, query: str | None = None, limit: int = 20) -> list[dict]:
         limit = min(max(limit, 1), 100)
+        # Text filters go through classic FindItem + KQL; a plain/unread listing
+        # uses FindConversation, which is what the new Outlook itself issues.
+        if query or from_ or subject:
+            return self._find_item(folder, unread, from_, subject, query, limit)
+        return self._find_conversation(folder, unread, limit)
+
+    def _find_conversation(self, folder: str, unread: bool, limit: int) -> list[dict]:
+        body = {
+            "ParentFolderId": {"__type": t("TargetFolderId"), "BaseFolderId": folder_id(folder)},
+            "ConversationShape": {"__type": t("ConversationResponseShape"), "BaseShape": "IdOnly"},
+            "ShapeName": "ReactConversationListView",
+            "Paging": {"__type": t("IndexedPageView"), "BasePoint": "Beginning",
+                       "Offset": 0, "MaxEntriesReturned": limit},
+            "ViewFilter": "Unread" if unread else "All",
+            "SortOrder": [{"__type": t("SortResults"), "Order": "Descending",
+                           "Path": prop("ConversationLastDeliveryTime")}],
+        }
+        resp = self._o.action("FindConversation",
+                              envelope("FindConversationRequest", body, include_body_type=False))
+        convs = (resp.get("Body") or {}).get("Conversations") or []
+        return [conversation_summary(c) for c in convs[:limit]]
+
+    def _find_item(self, folder: str, unread: bool, from_: str | None,
+                   subject: str | None, query: str | None, limit: int) -> list[dict]:
         body: dict = {
             "ItemShape": FIND_ITEM_SHAPE,
             "ParentFolderIds": [folder_id(folder)],
@@ -106,25 +169,24 @@ class OwaMailClient:
             "Paging": {"__type": t("IndexedPageView"), "BasePoint": "Beginning",
                        "Offset": 0, "MaxEntriesReturned": limit},
             "SortOrder": [{"__type": t("SortResults"), "Order": "Descending",
-                           "Path": prop("item:DateTimeReceived")}],
+                           "Path": prop("DateTimeReceived")}],
         }
         kql = query or _kql(unread=unread, from_=from_, subject=subject)
         if kql:
-            # EWS QueryString serializes as a plain string in OWA's JSON.
             body["QueryString"] = kql
         resp = self._o.action("FindItem", envelope("FindItemRequest", body))
         msgs = OwaClient.response_messages(resp)
         items = (((msgs[0] if msgs else {}).get("RootFolder") or {}).get("Items")) or []
         return [summary(m) for m in items[:limit]]
 
-    # ---- one message ---------------------------------------------------
+    # ---- one message (GetItem) -----------------------------------------
     def get(self, message_id: str, mark_read: bool = False) -> dict:
         shape = {
             "__type": t("ItemResponseShape"),
             "BaseShape": "IdOnly",
             "BodyType": "Text",
             "AdditionalProperties": [prop(p) for p in SUMMARY_PROPS]
-                                    + [prop("item:Body"), prop("item:Attachments")],
+                                    + [prop("Body"), prop("Attachments")],
         }
         req = envelope("GetItemRequest", {"ItemShape": shape, "ItemIds": [item_id(message_id)]})
         body = self._o.action("GetItem", req)
@@ -193,8 +255,6 @@ class OwaMailClient:
 
     # ---- internals -----------------------------------------------------
     def _set_read(self, iid: dict, read: bool) -> None:
-        """UpdateItem message:IsRead. Fetches the current ChangeKey first when we
-        only have the Id (EWS wants it for optimistic concurrency)."""
         change_key = iid.get("ChangeKey")
         if not change_key:
             shape = {"__type": t("ItemResponseShape"), "BaseShape": "IdOnly"}
@@ -209,7 +269,7 @@ class OwaMailClient:
                 "ItemId": item_id(iid["Id"], change_key),
                 "Updates": [{
                     "__type": t("SetItemField"),
-                    "Path": prop("message:IsRead"),
+                    "Path": prop("IsRead"),
                     "Item": {"__type": t("Message"), "IsRead": bool(read)},
                 }],
             }],
@@ -229,7 +289,6 @@ def _kql(*, unread: bool, from_: str | None, subject: str | None) -> str:
 
 
 def _first_item(body: dict) -> dict | None:
-    """The first item out of a GetItem/CreateItem/MoveItem response."""
     for msg in OwaClient.response_messages(body):
         items = msg.get("Items") or []
         if items:

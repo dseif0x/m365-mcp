@@ -29,6 +29,7 @@ confirm against the real mailbox.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Any
 
@@ -39,8 +40,11 @@ from .owa_session import OwaSession
 log = logging.getLogger("m365-mcp.owa")
 
 MAX_RETRIES = 3
-# EWS schema version OWA negotiates; harmless if the server upgrades it.
-REQUEST_SERVER_VERSION = "Exchange2013_SP1"
+# The request schema version OWA negotiates. The new Outlook (outlook.cloud.
+# microsoft) uses the date-based string "V2018_01_08" — captured from real
+# traffic; the classic "Exchange2013_SP1" is rejected by that build. Override
+# with OWA_REQUEST_VERSION if a tenant needs a different one.
+REQUEST_SERVER_VERSION = os.environ.get("OWA_REQUEST_VERSION", "").strip() or "V2018_01_08"
 
 
 class OwaError(RuntimeError):
@@ -82,15 +86,18 @@ def header(time_zone: str = "UTC") -> dict:
     }
 
 
-def envelope(request_type: str, body: dict, *, time_zone: str = "UTC") -> dict:
-    """Wrap an EWS request body in the ``{Header, Body}`` envelope with its
-    ``__type``. ``request_type`` is bare, e.g. ``"FindItemRequest"``."""
-    return {
-        "__type": t(f"{request_type[:-7]}JsonRequest" if request_type.endswith("Request")
-                    else request_type),
-        "Header": header(time_zone),
-        "Body": {"__type": t(request_type), **body},
-    }
+def envelope(request_type: str, body: dict, *, time_zone: str = "UTC",
+             include_body_type: bool = True) -> dict:
+    """Wrap an EWS request body in the ``{Header, Body}`` envelope with its outer
+    ``__type`` (e.g. ``FindItemRequest`` -> ``FindItemJsonRequest:#Exchange``).
+
+    Most requests also tag ``Body`` with ``<name>Request:#Exchange``; a few that
+    OWA sends (FindConversation) omit the inner ``__type`` — pass
+    ``include_body_type=False`` for those, matching the captured traffic."""
+    outer = t(f"{request_type[:-7]}JsonRequest" if request_type.endswith("Request")
+              else request_type)
+    inner = {"__type": t(request_type), **body} if include_body_type else dict(body)
+    return {"__type": outer, "Header": header(time_zone), "Body": inner}
 
 
 def distinguished_folder(name: str) -> dict:
@@ -246,12 +253,18 @@ def _json_body(resp: requests.Response) -> dict:
 
 def _raise_for_ews(body: dict, status: int) -> None:
     """EWS reports per-operation failure in the body with HTTP 200. Surface the
-    first error ResponseMessage as an :class:`OwaError`."""
-    for msg in OwaClient.response_messages(body):
+    first error as an :class:`OwaError`. Covers both the classic
+    ``ResponseMessages.Items[]`` shape and the flatter ``Body``-level
+    ResponseCode that FindConversation and a few others use."""
+    candidates = list(OwaClient.response_messages(body))
+    top = body.get("Body") or {}
+    if "ResponseCode" in top or "ResponseClass" in top:
+        candidates.append(top)
+    for msg in candidates:
         rc = msg.get("ResponseCode") or ""
         cls = msg.get("ResponseClass") or ""
         if cls == "Error" or (rc and rc != "NoError"):
-            text = msg.get("MessageText") or rc or "EWS error"
+            text = msg.get("MessageText") or msg.get("FaultMessage") or rc or "EWS error"
             if rc in ("ErrorInvalidServerVersion", "ErrorAccessDenied",
                       "ErrorSessionExpired", "ErrorTokenExpired"):
                 raise OwaAuthExpired(status, rc, text)

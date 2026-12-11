@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from .owa import OwaClient, distinguished_folder, envelope, prop, t
 
+# OWA JSON FieldURIs are enum names, no "contacts:" prefix. (Contacts aren't in
+# the reference capture, so these are best-effort; adjust if GetItem/FindItem on
+# the Contacts folder returns an argument error for a specific field.)
 CONTACT_PROPS = [
-    "item:Subject", "contacts:DisplayName", "contacts:EmailAddresses",
-    "contacts:CompanyName", "contacts:JobTitle", "contacts:PhoneNumbers",
+    "DisplayName", "EmailAddresses", "CompanyName", "JobTitle", "PhoneNumbers",
 ]
 CONTACT_SHAPE = {
     "__type": t("ItemResponseShape"),
