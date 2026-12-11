@@ -51,10 +51,14 @@ def _whoami() -> int:
 def _owa_capture() -> int:
     """Capture an OWA browser session (Strategy A) for the OWA backend.
 
-    In a browser signed in to https://outlook.office.com, open DevTools →
-    Network, pick a request to /owa/service.svc, right-click → Copy → Copy as
-    cURL, then paste it here (end with Ctrl-D). Or pass a file:
-    `python -m m365_mcp owa-capture session.curl`."""
+    In a browser signed in to Outlook on the web (classic outlook.office.com or
+    the new outlook.cloud.microsoft — same backend), open DevTools → Network,
+    pick a request to /owa/service.svc, right-click → Copy → Copy as cURL.
+
+    The token is large, so DON'T paste it into an interactive shell (it gets
+    chopped). Save it to a file and pipe it with no tty:
+        kubectl -n mcp exec -i deploy/<name> -- python -m m365_mcp owa-capture < request.curl
+    Reading from a terminal (Ctrl-D) or a file argument also works for small inputs."""
     from .config import Config
     from .owa_session import OwaCaptureError, capture_from_text
 
@@ -64,8 +68,10 @@ def _owa_capture() -> int:
         with open(args[0], encoding="utf-8") as f:
             text = f.read()
     else:
-        print("Paste the 'Copy as cURL' of an /owa/service.svc request, then Ctrl-D:\n",
-              file=sys.stderr)
+        if sys.stdin.isatty():
+            print("Paste the 'Copy as cURL' of an /owa/service.svc request, then Ctrl-D.\n"
+                  "(Large tokens get truncated in a terminal — prefer `exec -i ... < file`.)\n",
+                  file=sys.stderr)
         text = sys.stdin.read()
     try:
         session = capture_from_text(text, base=cfg.owa_base)
@@ -75,11 +81,24 @@ def _owa_capture() -> int:
     if not session.anchor_mailbox and cfg.owa_anchor_mailbox:
         session.anchor_mailbox = cfg.owa_anchor_mailbox
     session.save(cfg.owa_session_path)
-    print(f"saved OWA session to {cfg.owa_session_path}: {session.redacted()}")
+    print(f"saved OWA session to {cfg.owa_session_path}:")
+    import json as _json
+    print(_json.dumps(session.redacted(), indent=2))
+    _warn_token_vs_base(session, cfg.owa_base)
     if not session.anchor_mailbox:
         print("note: no X-AnchorMailbox captured; set OWA_ANCHOR_MAILBOX=<your smtp> "
               "if routing errors occur.", file=sys.stderr)
     return 0
+
+
+def _warn_token_vs_base(session, base: str) -> None:
+    """The service.svc host must match the token's audience, not the UI host."""
+    claims = session.token_claims()
+    aud = (claims or {}).get("aud", "")
+    if aud and base and aud.rstrip("/") != base.rstrip("/"):
+        print(f"warning: token audience is {aud!r} but OWA_BASE is {base!r}. "
+              f"Set OWA_BASE={aud.rstrip('/')} (the UI host, e.g. outlook.cloud.microsoft, "
+              "is usually NOT the API host).", file=sys.stderr)
 
 
 def _owa_check() -> int:
@@ -100,7 +119,10 @@ def _owa_check() -> int:
     if cfg.owa_anchor_mailbox:
         session.anchor_mailbox = cfg.owa_anchor_mailbox
     owa = OwaClient(session)
-    print(f"session: {session.redacted()}")
+    import json as _json
+    print("session:")
+    print(_json.dumps(session.redacted(), indent=2))
+    _warn_token_vs_base(session, session.base)
     print(f"bootstrapping {session.base}/owa/ ...")
     print(f"  {owa.bootstrap(force=True)}")
     try:

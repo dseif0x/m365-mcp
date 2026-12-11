@@ -12,16 +12,31 @@ from m365_mcp.owa import OwaAuthExpired, OwaClient, OwaError, envelope
 from m365_mcp.owa_calendar import OwaCalendarClient
 from m365_mcp.owa_contacts import OwaContactsClient
 from m365_mcp.owa_mail import OwaMailClient
-from m365_mcp.owa_session import OwaSession, capture_from_text, parse_curl
+from m365_mcp.owa_session import (
+    OwaCaptureError, OwaSession, capture_from_text, decode_jwt, parse_curl,
+)
+
+
 from m365_mcp.server import build
 
-CURL = """curl 'https://outlook.office.com/owa/service.svc?action=FindItem&app=Mail' \\
-  -H 'authorization: Bearer eyJ0e3A.ABC.def' \\
+
+def _fake_jwt(claims: dict) -> str:
+    import base64 as _b64
+
+    def seg(obj) -> str:
+        raw = json.dumps(obj).encode()
+        return _b64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    return f"{seg({'alg': 'RS256'})}.{seg(claims)}.{'sig' * 3}"
+
+
+TOKEN = _fake_jwt({"aud": "https://outlook.office.com", "upn": "student@uni.edu", "exp": 1800000000})
+CURL = f"""curl 'https://outlook.office.com/owa/service.svc?action=FindItem&app=Mail' \\
+  -H 'authorization: Bearer {TOKEN}' \\
   -H 'x-owa-canary: CANARY-123' \\
   -H 'x-anchormailbox: student@uni.edu' \\
   -H 'user-agent: Mozilla/5.0 (X11; Linux x86_64) Chrome/131' \\
   -H 'cookie: X-OWA-CANARY=CANARY-123; OpenIdConnect.token=aa.bb=cc; ClientId=XYZ' \\
-  --data-raw '{"Body":{}}'"""
+  --data-raw '{{"Body":{{}}}}'"""
 
 
 # --------------------------------------------------------------------------
@@ -30,7 +45,7 @@ CURL = """curl 'https://outlook.office.com/owa/service.svc?action=FindItem&app=M
 
 def test_parse_curl_extracts_everything():
     s = parse_curl(CURL)
-    assert s.bearer == "eyJ0e3A.ABC.def"
+    assert s.bearer == TOKEN
     assert s.canary == "CANARY-123"
     assert s.anchor_mailbox == "student@uni.edu"
     assert s.user_agent.endswith("Chrome/131")
@@ -42,13 +57,13 @@ def test_parse_curl_extracts_everything():
 
 
 def test_capture_from_headers_block():
-    block = """:authority: outlook.office.com
-authorization: Bearer TOK
+    block = f""":authority: outlook.office.com
+authorization: Bearer {TOKEN}
 x-owa-canary: CN
 x-anchormailbox: a@b.com
 cookie: X-OWA-CANARY=CN; foo=bar"""
     s = capture_from_text(block)
-    assert s.bearer == "TOK" and s.canary == "CN" and s.cookies["foo"] == "bar"
+    assert s.bearer == TOKEN and s.canary == "CN" and s.cookies["foo"] == "bar"
 
 
 def test_capture_requires_something_usable():
@@ -69,6 +84,51 @@ def test_session_round_trips_through_file(tmp_path):
 def test_canary_falls_back_to_cookie():
     s = OwaSession(cookies={"X-OWA-CANARY": "FROM-COOKIE"})
     assert s.canary == "FROM-COOKIE"
+
+
+# --- token decoding & truncation guard ------------------------------------
+
+def test_decode_jwt_reads_claims():
+    tok = _fake_jwt({"aud": "https://outlook.office.com", "upn": "s@uni.edu", "exp": 1800000000})
+    claims = decode_jwt(tok)
+    assert claims["aud"] == "https://outlook.office.com"
+    assert decode_jwt("not.a.jwt") is None
+    assert decode_jwt("onlyonesegment") is None
+
+
+def test_capture_rejects_truncated_bearer():
+    """A terminal-chopped token (no closing quote, runs into the next -H) must be
+    rejected with the fix, not saved as a corrupt session."""
+    truncated = ("curl 'https://outlook.office.com/owa/service.svc?action=FindItem' \\\n"
+                 "  -H 'authorization: Bearer eyJhbGc.eyJaud\n"
+                 "  -H 'x-anchormailbox: s@uni.edu'")
+    with pytest.raises(OwaCaptureError) as ei:
+        parse_curl(truncated)
+    assert "truncated" in str(ei.value).lower()
+
+
+def test_capture_accepts_full_jwt_and_summarizes():
+    tok = _fake_jwt({"aud": "https://outlook.cloud.microsoft", "upn": "s@uni.edu",
+                     "appid": "9199bf20", "exp": 1800000000})
+    curl = (f"curl 'https://outlook.cloud.microsoft/owa/service.svc?action=FindItem' "
+            f"-H 'authorization: Bearer {tok}' "
+            f"-H 'x-anchormailbox: s@uni.edu' "
+            f"-H 'cookie: foo=bar'")
+    s = parse_curl(curl)
+    assert s.bearer == tok and s.base == "https://outlook.cloud.microsoft"
+    red = s.redacted()
+    assert red["bearer_is_jwt"] is True
+    assert red["token"]["aud"] == "https://outlook.cloud.microsoft"
+    assert red["token"]["user"] == "s@uni.edu"
+
+
+def test_bearer_whitespace_is_stripped_in_headers():
+    s = OwaSession(bearer="eyJ\n  abc", cookies={"X-OWA-CANARY": "K"})
+    c = OwaClient(s)
+    c._http = FakeHTTP([find_item_response([])])
+    c._booted = True
+    OwaMailClient(c).search()
+    assert c._http.posts[0]["headers"]["Authorization"] == "Bearer eyJabc"
 
 
 # --------------------------------------------------------------------------
@@ -142,7 +202,7 @@ def test_headers_carry_canary_bearer_anchor_and_action():
     post = c._http.posts[0]
     h = post["headers"]
     assert h["X-OWA-CANARY"] == "CANARY-123"
-    assert h["Authorization"] == "Bearer eyJ0e3A.ABC.def"
+    assert h["Authorization"] == "Bearer " + TOKEN
     assert h["X-AnchorMailbox"] == "student@uni.edu"
     assert h["Action"] == "FindItem"
     assert h["X-Requested-With"] == "XMLHttpRequest"

@@ -153,11 +153,13 @@ class OwaClient:
             "Referer": self._base + "/owa/",
         }
         if self._s.canary:
-            h["X-OWA-CANARY"] = self._s.canary
+            h["X-OWA-CANARY"] = self._s.canary.strip()
         if self._s.bearer:
-            h["Authorization"] = "Bearer " + self._s.bearer
+            # A JWT carries no whitespace; strip any so a stray paste artifact
+            # cannot make requests reject the header (InvalidHeader).
+            h["Authorization"] = "Bearer " + "".join(self._s.bearer.split())
         if self._s.anchor_mailbox:
-            h["X-AnchorMailbox"] = self._s.anchor_mailbox
+            h["X-AnchorMailbox"] = self._s.anchor_mailbox.strip()
             h["X-OWA-ActionName"] = action
         return h
 
@@ -171,10 +173,10 @@ class OwaClient:
             return {"booted": True}
         learned: dict[str, Any] = {}
         try:
+            auth = {"Authorization": "Bearer " + "".join(self._s.bearer.split())} if self._s.bearer else {}
             resp = self._http.get(
                 self._base + "/owa/",
-                headers={"User-Agent": self._s.user_agent,
-                         **({"Authorization": "Bearer " + self._s.bearer} if self._s.bearer else {})},
+                headers={"User-Agent": self._s.user_agent, **auth},
                 timeout=self._timeout, allow_redirects=True,
             )
             fresh = self._http.cookies.get("X-OWA-CANARY")
