@@ -59,17 +59,18 @@ class OwaCalendarClient:
 
     def list_events(self, start: str, end: str, limit: int = 50) -> list[dict]:
         limit = min(max(limit, 1), 100)
-        # The calendar view is a *paging view* in OWA's JSON — it goes under
-        # "Paging" (like IndexedPageView/SeekToConditionPageView), NOT a separate
-        # "CalendarView" key. As a top-level key the server ignores it and does a
-        # plain FindItem, returning recurring-series masters at their original
-        # dates instead of occurrences in [start, end].
+        # CalendarView is a top-level sibling of ItemShape (NOT a "Paging" view —
+        # under Paging the server throws MemberAccessException). Its JSON key is
+        # the element name "CalendarView" while __type is the schema *type* name
+        # "CalendarViewType" (same element/type split as FolderShape ->
+        # FolderResponseShape). A wrong __type makes the server ignore the view
+        # and return recurring-series masters at their original dates.
         body = {
             "ItemShape": EVENT_SHAPE,
             "ParentFolderIds": [distinguished_folder("calendar")],
             "Traversal": "Shallow",
-            "Paging": {"__type": t("CalendarView"), "StartDate": start,
-                       "EndDate": end, "MaxEntriesReturned": limit},
+            "CalendarView": {"__type": t("CalendarViewType"), "StartDate": start,
+                             "EndDate": end, "MaxEntriesReturned": limit},
         }
         resp = self._o.action("FindItem", envelope("FindItemRequest", body), app="Calendar")
         msgs = OwaClient.response_messages(resp)
