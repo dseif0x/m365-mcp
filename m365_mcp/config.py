@@ -37,6 +37,12 @@ CHANNEL_SCOPES = (
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 
+# OWA backend: reach outlook.office.com's own service.svc gateway instead of
+# Graph. For tenants that block Graph/IMAP/EWS but still allow webmail. Auth is a
+# captured browser session (see owa_session.py), not MSAL. Select with
+# M365_BACKEND=owa.
+OWA_BASE = "https://outlook.office.com"
+
 
 @dataclass(frozen=True)
 class Config:
@@ -46,6 +52,12 @@ class Config:
     token_cache_path: str = "/data/token_cache.json"
     scopes: tuple[str, ...] = DEFAULT_SCOPES
     enable_channels: bool = False
+    # Which backend the mail/calendar/contacts tools use: "graph" (default) or
+    # "owa" (outlook.office.com service.svc, captured-session auth).
+    backend: str = "graph"
+    owa_base: str = OWA_BASE
+    owa_session_path: str = "/data/owa_session.json"
+    owa_anchor_mailbox: str = ""        # X-AnchorMailbox; defaults to the captured one
     # Comma-separated list of MCP tools to disable, e.g. "mail_send".
     disabled_tools: tuple[str, ...] = ()
     host: str = "0.0.0.0"
@@ -75,6 +87,10 @@ class Config:
     @property
     def authority(self) -> str:
         return f"https://login.microsoftonline.com/{self.tenant}"
+
+    @property
+    def use_owa(self) -> bool:
+        return self.backend.lower() == "owa"
 
     @property
     def plugin_enabled(self) -> bool:
@@ -109,6 +125,10 @@ class Config:
             token_cache_path=os.environ.get("M365_TOKEN_CACHE", "").strip() or "/data/token_cache.json",
             scopes=tuple(scopes),
             enable_channels=enable_channels,
+            backend=os.environ.get("M365_BACKEND", "").strip().lower() or "graph",
+            owa_base=os.environ.get("OWA_BASE", "").strip() or OWA_BASE,
+            owa_session_path=os.environ.get("OWA_SESSION", "").strip() or "/data/owa_session.json",
+            owa_anchor_mailbox=os.environ.get("OWA_ANCHOR_MAILBOX", "").strip(),
             disabled_tools=csv("M365_MCP_DISABLED_TOOLS"),
             host=os.environ.get("HOST", "0.0.0.0"),
             port=int(os.environ.get("PORT", "8080")),

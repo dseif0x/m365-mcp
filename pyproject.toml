@@ -1,7 +1,7 @@
 [project]
 name = "m365-mcp"
 version = "0.1.0"
-description = "MCP server + agents-operator plugin for Microsoft 365 (Outlook mail, Teams, calendar) over Microsoft Graph, device-code auth"
+description = "MCP server + agents-operator plugin for Microsoft 365 (Outlook mail, Teams, calendar, contacts) over Microsoft Graph or the OWA service.svc gateway"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.13.0,<2",
@@ -17,6 +17,11 @@ m365-mcp = "m365_mcp.__main__:main"
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# Explicit: the repo's flat layout also has a deploy/ dir, which otherwise trips
+# setuptools' multi-package auto-discovery.
+packages = ["m365_mcp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
