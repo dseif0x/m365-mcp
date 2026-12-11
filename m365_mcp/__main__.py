@@ -1,8 +1,9 @@
 """Entry point.
 
-    python -m m365_mcp           # run the MCP server (+ plugin if configured)
-    python -m m365_mcp login     # one-time device-code sign-in, writes the token cache
-    python -m m365_mcp whoami    # show the signed-in account (if any)
+    python -m m365_mcp                 # run the MCP server (+ plugin if configured)
+    python -m m365_mcp login           # one-time device-code sign-in, writes the token cache
+    python -m m365_mcp login --browser # one-time browser (auth-code) sign-in, paste the URL back
+    python -m m365_mcp whoami          # show the signed-in account (if any)
 """
 from __future__ import annotations
 
@@ -17,11 +18,13 @@ def _login() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     cfg = Config.from_env(require_bearer=False)
     auth = TokenProvider(cfg)
+    browser = any(a in ("--browser", "--interactive", "--auth-code") for a in sys.argv[2:])
     print(f"Signing in to Microsoft 365 (tenant: {cfg.tenant}).")
     print(f"Scopes: {', '.join(cfg.scopes)}")
-    print(f"Token cache: {cfg.token_cache_path}\n")
+    print(f"Token cache: {cfg.token_cache_path}")
+    print(f"Flow: {'browser (authorization code)' if browser else 'device code'}\n")
     try:
-        auth.device_login()
+        auth.auth_code_login() if browser else auth.device_login()
     except AuthError as e:
         print(f"\nSign-in failed: {e}", file=sys.stderr)
         return 1

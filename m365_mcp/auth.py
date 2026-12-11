@@ -18,6 +18,7 @@ import os
 import threading
 import time
 from typing import Callable
+from urllib.parse import parse_qs, urlparse
 
 import msal
 
@@ -28,6 +29,18 @@ log = logging.getLogger("m365-mcp.auth")
 
 class AuthError(RuntimeError):
     """No usable token: not signed in yet, or the refresh token is gone."""
+
+
+def _auth_response(pasted: str, flow: dict) -> dict:
+    """Parse the auth-code redirect the user pasted: a full URL with a query,
+    or just the bare code. The state is required by MSAL to match the flow."""
+    if "?" in pasted or "code=" in pasted or "error=" in pasted:
+        query = urlparse(pasted).query or pasted.split("?", 1)[-1]
+        ar = {k: v[0] for k, v in parse_qs(query).items()}
+    else:
+        ar = {"code": pasted}
+    ar.setdefault("state", flow.get("state", ""))
+    return ar
 
 
 class TokenProvider:
@@ -125,6 +138,33 @@ class TokenProvider:
                    "M365_SCOPES to the mail/calendar/chat scopes only and try again."
                    if "admin" in str(result).lower() or "consent" in str(result).lower() else "")
             )
+        log.info("signed in as %s", self.username())
+        return result
+
+    def auth_code_login(self, prompt: Callable[[str], None] | None = None,
+                        read: Callable[[str], str] = input) -> dict:
+        """Authorization-code sign-in for headless hosts: prints a URL you open
+        in any browser (the flow that passes a 'block device code flow' policy),
+        then you paste the redirected URL back. Returns the account info.
+
+        Set M365_REDIRECT_URI if the client expects a different registered
+        redirect (default http://localhost, registered on the public clients)."""
+        say = prompt or print
+        redirect_uri = os.environ.get("M365_REDIRECT_URI", "").strip() or "http://localhost"
+        scopes = [s for s in self._cfg.scopes if s.lower() not in
+                  ("openid", "profile", "offline_access")]
+        with self._lock:
+            flow = self._app.initiate_auth_code_flow(scopes, redirect_uri=redirect_uri)
+            say("1) Open this URL in a browser where you can sign in to this account:\n")
+            say(flow["auth_uri"] + "\n")
+            say(f"2) After signing in you are redirected to {redirect_uri} — the page may")
+            say("   look blank or fail to load, that is fine. Copy the FULL address-bar URL.\n")
+            resp = read("Paste the redirected URL here: ").strip()
+            result = self._app.acquire_token_by_auth_code_flow(flow, _auth_response(resp, flow))
+            self._save()
+        if "access_token" not in result:
+            raise AuthError("sign-in failed: "
+                            + result.get("error_description", result.get("error", "unknown")))
         log.info("signed in as %s", self.username())
         return result
 
