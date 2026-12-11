@@ -84,21 +84,24 @@ def _owa_capture() -> int:
     print(f"saved OWA session to {cfg.owa_session_path}:")
     import json as _json
     print(_json.dumps(session.redacted(), indent=2))
-    _warn_token_vs_base(session, cfg.owa_base)
+    _note_token_vs_base(session, cfg.owa_base or session.base)
     if not session.anchor_mailbox:
         print("note: no X-AnchorMailbox captured; set OWA_ANCHOR_MAILBOX=<your smtp> "
               "if routing errors occur.", file=sys.stderr)
     return 0
 
 
-def _warn_token_vs_base(session, base: str) -> None:
-    """The service.svc host must match the token's audience, not the UI host."""
-    claims = session.token_claims()
-    aud = (claims or {}).get("aud", "")
+def _note_token_vs_base(session, base: str) -> None:
+    """Informational: the token audience and the service.svc host often differ
+    on the new Outlook (aud = outlook.office.com, host = outlook.cloud.microsoft),
+    and that is fine — the browser does exactly that. We just report it so a
+    genuine mismatch (e.g. a Graph-audience token) is visible."""
+    aud = (session.token_claims() or {}).get("aud", "")
     if aud and base and aud.rstrip("/") != base.rstrip("/"):
-        print(f"warning: token audience is {aud!r} but OWA_BASE is {base!r}. "
-              f"Set OWA_BASE={aud.rstrip('/')} (the UI host, e.g. outlook.cloud.microsoft, "
-              "is usually NOT the API host).", file=sys.stderr)
+        print(f"note: token audience {aud!r} differs from the service.svc host {base!r}. "
+              "That is normal for the new Outlook and works. (A Graph-audience token, "
+              "however, would be rejected — it must be an outlook.office.com token.)",
+              file=sys.stderr)
 
 
 def _owa_check() -> int:
@@ -115,14 +118,15 @@ def _owa_check() -> int:
     except (FileNotFoundError, ValueError) as e:
         print(f"no OWA session ({e}): run `python -m m365_mcp owa-capture` first", file=sys.stderr)
         return 1
-    session.base = cfg.owa_base
+    if cfg.owa_base:
+        session.base = cfg.owa_base  # else keep the captured host
     if cfg.owa_anchor_mailbox:
         session.anchor_mailbox = cfg.owa_anchor_mailbox
     owa = OwaClient(session)
     import json as _json
     print("session:")
     print(_json.dumps(session.redacted(), indent=2))
-    _warn_token_vs_base(session, session.base)
+    _note_token_vs_base(session, session.base)
     print(f"bootstrapping {session.base}/owa/ ...")
     print(f"  {owa.bootstrap(force=True)}")
     try:

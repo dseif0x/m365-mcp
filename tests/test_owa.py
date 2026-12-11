@@ -191,22 +191,34 @@ def get_item_response(item):
         {"ResponseClass": "Success", "ResponseCode": "NoError", "Items": [item]}]}}}
 
 
+def find_folder_response(folders):
+    return {"Body": {"ResponseMessages": {"Items": [
+        {"ResponseClass": "Success", "ResponseCode": "NoError",
+         "RootFolder": {"Folders": folders}}]}}}
+
+
+def find_conversation_response(convs):
+    # FindConversation returns Conversations directly on Body (no ResponseMessages)
+    return {"Body": {"ResponseCode": "NoError", "ResponseClass": "Success",
+                     "Conversations": convs}}
+
+
 # --------------------------------------------------------------------------
 # Transport behaviour
 # --------------------------------------------------------------------------
 
 def test_headers_carry_canary_bearer_anchor_and_action():
-    c = make_client([find_item_response([])])
+    c = make_client([find_folder_response([])])
     c._booted = True
-    OwaMailClient(c).search()
+    OwaMailClient(c).list_folders()
     post = c._http.posts[0]
     h = post["headers"]
     assert h["X-OWA-CANARY"] == "CANARY-123"
     assert h["Authorization"] == "Bearer " + TOKEN
     assert h["X-AnchorMailbox"] == "student@uni.edu"
-    assert h["Action"] == "FindItem"
+    assert h["Action"] == "FindFolder"
     assert h["X-Requested-With"] == "XMLHttpRequest"
-    assert post["params"] == {"action": "FindItem", "app": "Mail"}
+    assert post["params"] == {"action": "FindFolder", "app": "Mail"}
     assert post["url"].endswith("/owa/service.svc")
 
 
@@ -233,8 +245,77 @@ def test_envelope_shape():
     env = envelope("FindItemRequest", {"Traversal": "Shallow"})
     assert env["__type"] == "FindItemJsonRequest:#Exchange"
     assert env["Body"]["__type"] == "FindItemRequest:#Exchange"
-    assert env["Header"]["RequestServerVersion"]
+    assert env["Header"]["RequestServerVersion"] == "V2018_01_08"  # new-Outlook version
     assert env["Body"]["Traversal"] == "Shallow"
+
+
+def test_envelope_can_omit_body_type():
+    env = envelope("FindConversationRequest", {"ViewFilter": "All"}, include_body_type=False)
+    assert env["__type"] == "FindConversationJsonRequest:#Exchange"
+    assert "__type" not in env["Body"]  # FindConversation Body carries none
+    assert env["Body"]["ViewFilter"] == "All"
+
+
+# --- FindFolder (capture-verified shape) ----------------------------------
+
+def test_list_folders_findfolder_shape_and_mapping():
+    folders = [
+        {"FolderId": {"Id": "F1"}, "DisplayName": "Inbox", "TotalCount": 42,
+         "UnreadCount": 3, "FolderClass": "IPF.Note"},
+        {"FolderId": {"Id": "F2"}, "DisplayName": "Calendar", "FolderClass": "IPF.Appointment"},
+    ]
+    c = make_client([find_folder_response(folders)])
+    out = OwaMailClient(c).list_folders()
+    body = c._http.posts[0]["json"]["Body"]
+    uris = [p["FieldURI"] for p in body["FolderShape"]["AdditionalProperties"]]
+    assert "FolderDisplayName" in uris and "TotalCount" in uris and "UnreadCount" in uris
+    assert body["FolderShape"]["BaseShape"] == "IdOnly"
+    assert body["Paging"]["__type"] == "IndexedPageView:#Exchange"
+    assert body["Traversal"] == "Deep" and body["ShapeName"] == "Folder"
+    assert body["ParentFolderIds"][0]["Id"] == "msgfolderroot"
+    # mail folders only; Calendar (IPF.Appointment) filtered out
+    assert out == [{"id": "F1", "name": "Inbox", "total": 42, "unread": 3}]
+
+
+# --- FindConversation (capture-verified message list) ---------------------
+
+def test_search_uses_findconversation_and_maps():
+    conv = {
+        "ConversationId": {"Id": "C1"},
+        "ConversationTopic": "Seminar",
+        "LastSender": {"Mailbox": {"Name": "Maria", "EmailAddress": "maria@uni.edu"}},
+        "LastDeliveryTime": "2026-11-19T04:39:11+01:00",
+        "UnreadCount": 0, "MessageCount": 2, "HasAttachments": False,
+        "Preview": "Dear ...",
+        "ItemIds": [{"Id": "M1", "ChangeKey": "K1"}, {"Id": "M2", "ChangeKey": "K2"}],
+    }
+    c = make_client([find_conversation_response([conv])])
+    out = OwaMailClient(c).search(folder="Inbox", limit=10)
+    post = c._http.posts[0]
+    assert post["params"]["action"] == "FindConversation"
+    body = post["json"]["Body"]
+    assert "__type" not in body  # FindConversation omits Body __type
+    assert body["ParentFolderId"]["BaseFolderId"]["Id"] == "inbox"
+    assert body["ViewFilter"] == "All"
+    s = out[0]
+    assert s["id"] == "M2"  # most-recent message's ItemId, so mail_get works
+    assert s["item_ids"] == ["M1", "M2"]
+    assert s["subject"] == "Seminar" and s["from"] == "Maria <maria@uni.edu>"
+    assert s["is_read"] is True and s["message_count"] == 2
+
+
+def test_search_unread_sets_viewfilter():
+    c = make_client([find_conversation_response([])])
+    OwaMailClient(c).search(folder="Inbox", unread=True)
+    assert c._http.posts[0]["json"]["Body"]["ViewFilter"] == "Unread"
+
+
+def test_search_with_filters_falls_back_to_finditem():
+    c = make_client([find_item_response([])])
+    OwaMailClient(c).search(folder="Inbox", from_="bob@x.com", limit=5)
+    post = c._http.posts[0]
+    assert post["params"]["action"] == "FindItem"
+    assert post["json"]["Body"]["QueryString"] == "from:bob@x.com"
 
 
 # --------------------------------------------------------------------------

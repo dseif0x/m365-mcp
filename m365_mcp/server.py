@@ -85,7 +85,8 @@ def _owa_backend(cfg: Config) -> SimpleNamespace:
         log.warning("OWA session not loaded from %s (%s): capture one with "
                     "`python -m m365_mcp owa-capture`", cfg.owa_session_path, e)
         session = OwaSession()  # unusable; tools raise a clear error when called
-    session.base = cfg.owa_base
+    if cfg.owa_base:
+        session.base = cfg.owa_base  # else keep the captured host (e.g. outlook.cloud.microsoft)
     if cfg.owa_anchor_mailbox:
         session.anchor_mailbox = cfg.owa_anchor_mailbox
     owa = OwaClient(session)

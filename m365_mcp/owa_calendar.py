@@ -14,10 +14,10 @@ import datetime as dt
 from .owa import OwaClient, OwaError, distinguished_folder, envelope, item_id, prop, t
 from .owa_mail import _body_text, _first_item, _mailbox
 
+# OWA JSON FieldURIs are enum names, no "item:"/"calendar:" prefix.
 EVENT_PROPS = [
-    "item:Subject", "calendar:Start", "calendar:End", "calendar:Location",
-    "calendar:Organizer", "calendar:RequiredAttendees", "calendar:IsAllDayEvent",
-    "calendar:IsCancelled",
+    "Subject", "Start", "End", "Location", "Organizer", "RequiredAttendees",
+    "IsAllDayEvent", "IsCancelled",
 ]
 EVENT_SHAPE = {
     "__type": t("ItemResponseShape"),
@@ -76,7 +76,7 @@ class OwaCalendarClient:
             "__type": t("ItemResponseShape"),
             "BaseShape": "IdOnly",
             "BodyType": "Text",
-            "AdditionalProperties": [prop(p) for p in EVENT_PROPS] + [prop("item:Body")],
+            "AdditionalProperties": [prop(p) for p in EVENT_PROPS] + [prop("Body")],
         }
         resp = self._o.action("GetItem", envelope(
             "GetItemRequest", {"ItemShape": shape, "ItemIds": [item_id(event_id)]}), app="Calendar")
@@ -134,15 +134,15 @@ class OwaCalendarClient:
                             "Item": {"__type": t("CalendarItem"), _field_name(uri): value}})
 
         if subject is not None:
-            set_field("item:Subject", subject)
+            set_field("Subject", subject)
         if start is not None:
-            set_field("calendar:Start", start)
+            set_field("Start", start)
         if end is not None:
-            set_field("calendar:End", end)
+            set_field("End", end)
         if location is not None:
-            set_field("calendar:Location", location)
+            set_field("Location", location)
         if body is not None:
-            updates.append({"__type": t("SetItemField"), "Path": prop("item:Body"),
+            updates.append({"__type": t("SetItemField"), "Path": prop("Body"),
                             "Item": {"__type": t("CalendarItem"),
                                      "Body": {"__type": t("Body"), "BodyType": "Text", "Value": body}}})
         if not updates:
@@ -176,6 +176,6 @@ class OwaCalendarClient:
 
 
 def _field_name(uri: str) -> str:
-    """The item field name an unindexed FieldURI sets, e.g. ``calendar:Start`` ->
-    ``Start``, ``item:Subject`` -> ``Subject``."""
-    return uri.split(":", 1)[1]
+    """The item field name an (enum) FieldURI sets. Enum FieldURIs are already
+    the bare name (``Start``); tolerate a legacy ``calendar:Start`` too."""
+    return uri.split(":", 1)[1] if ":" in uri else uri
