@@ -18,10 +18,25 @@ class FakeAuth:
         return "fake-token"
 
 
-def _tool_names(mcp):
+def _tools(mcp):
     import asyncio
-    tools = asyncio.get_event_loop().run_until_complete(mcp.list_tools())
-    return {t.name for t in tools}
+    return asyncio.get_event_loop().run_until_complete(mcp.list_tools())
+
+
+def _tool_names(mcp):
+    return {t.name for t in _tools(mcp)}
+
+
+def test_tool_schemas_expose_real_params_not_args_kwargs():
+    """Regression: the _guard wrapper must keep each tool's real signature
+    (functools.wraps), or FastMCP exposes meaningless args/kwargs and every call
+    fails with 'unexpected keyword argument args'."""
+    tools = {t.name: t for t in _tools(build(Config(), auth=FakeAuth()))}
+    props = tools["mail_search"].inputSchema.get("properties", {})
+    assert "folder" in props and "limit" in props
+    assert "args" not in props and "kwargs" not in props
+    # a no-arg tool should expose no params (not args/kwargs either)
+    assert "args" not in tools["m365_whoami"].inputSchema.get("properties", {})
 
 
 def test_channel_tools_hidden_by_default():
