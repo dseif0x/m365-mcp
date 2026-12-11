@@ -44,6 +44,54 @@ M365_ENABLE_CHANNELS=true        # (or put "channels" in PLUGIN_EVENTS)
 
 The channel watcher also stops itself gracefully if Graph returns 403.
 
+## OWA backend (outlook.office.com) — when Graph, IMAP, POP3 and EWS are all off
+
+Some tenants disable every programmatic door (Graph app access, IMAP/SMTP, POP3,
+EWS) but still let a human sign in to webmail. In that case the server can talk
+to the same backend **Outlook on the web** uses: `outlook.office.com/owa/service.svc`,
+an EWS-equivalent surface rendered as JSON. Select it with:
+
+```
+M365_BACKEND=owa
+```
+
+The **same** `mail_*`, `cal_*` and `contacts_*` tools then run over OWA instead
+of Graph (Teams has no OWA surface, so those tools are hidden in this mode). This
+is client emulation of one mailbox you are authorized to use: every call is the
+signed-in user and returns only what that user already sees in OWA.
+
+### Authentication: capture a browser session
+
+OWA authenticates `service.svc` with a browser session (a bearer token for the
+`outlook.office.com` audience, session cookies, and an anti-CSRF `X-OWA-CANARY`),
+not with an app registration. So instead of minting a token, you **capture** one
+real request the browser already made:
+
+1. In a browser signed in to https://outlook.office.com, open DevTools → Network.
+2. Do something that hits the backend (open the Inbox) and click a request to
+   `/owa/service.svc`. Right-click → **Copy → Copy as cURL**.
+3. Hand it to the capturer, which extracts the token, cookies, canary and anchor
+   mailbox and stores them (0600) at `OWA_SESSION` (default `/data/owa_session.json`):
+
+```
+# paste the cURL (end with Ctrl-D), or pass a file:
+M365_BACKEND=owa python -m m365_mcp owa-capture
+# verify it against the live mailbox (lists mail folders):
+M365_BACKEND=owa python -m m365_mcp owa-check
+```
+
+Tokens last ~1 hour and cookies longer; when the session expires a tool returns a
+clear "re-capture" error and you re-run `owa-capture`. (This is Strategy A — the
+most faithful and Conditional-Access-friendly, at the cost of periodic re-capture.
+A durable device-code/MSAL token for the `outlook.office.com` audience is the
+other option; see `docs` / the design notes.)
+
+> The exact EWS-JSON `__type` strings and field URIs the OWA client sends follow
+> the documented EWS schema and observed OWA traffic, but a tenant's build can
+> differ. Each operation is built in one place (`owa_mail.py`, `owa_calendar.py`,
+> `owa_contacts.py`); `owa-check` is the quick way to confirm against the real
+> mailbox and adjust if needed.
+
 ## Running
 
 ```
@@ -63,16 +111,24 @@ Requests need `Authorization: Bearer <MCP_BEARER_TOKEN>`; `/healthz` is open.
 | `M365_SCOPES` | the base scopes | overrides the scope list entirely |
 | `M365_ENABLE_CHANNELS` | `false` | add Teams-channel scopes, watcher and tools |
 | `M365_MCP_DISABLED_TOOLS` | — | comma list of tools to hide, e.g. `mail_send` |
+| `M365_BACKEND` | `graph` | `graph` or `owa` (outlook.office.com `service.svc`) |
+| `OWA_SESSION` | `/data/owa_session.json` | captured OWA session file (OWA backend) |
+| `OWA_ANCHOR_MAILBOX` | — | `X-AnchorMailbox` SMTP, if not captured (OWA backend) |
+| `OWA_BASE` | `https://outlook.office.com` | OWA host (OWA backend) |
 
 ### MCP tools
 
 Mail: `mail_list_folders`, `mail_search`, `mail_get`, `mail_send`, `mail_reply`,
 `mail_move`, `mail_mark_read`. Calendar: `cal_list_events`, `cal_get_event`,
-`cal_create_event`, `cal_update_event`, `cal_delete_event`. Teams:
+`cal_create_event`, `cal_update_event`, `cal_delete_event`. Contacts:
+`contacts_list`, `contacts_search`. Teams (Graph backend only):
 `teams_list_chats`, `teams_list_messages`, `teams_send_message` (and, with
 channels on, `teams_list_teams`, `teams_list_channels`,
 `teams_list_channel_messages`, `teams_send_channel_message`). `m365_whoami`
-reports the signed-in account.
+reports the signed-in account and the active backend.
+
+The mail, calendar and contacts tools are identical across backends; set
+`M365_BACKEND=owa` to serve them over OWA (see below). Teams is Graph-only.
 
 ## Plugin mode (agents-operator)
 
