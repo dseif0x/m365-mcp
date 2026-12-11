@@ -111,13 +111,19 @@ class _BaseWatcher:
     poll_seconds = 60
     initial_backoff = 15
 
-    def __init__(self, cfg: Config, graph: GraphClient, emit: Emit, me_id: str,
+    def __init__(self, cfg: Config, graph: GraphClient, emit: Emit, me_id: str = "",
                  stop: threading.Event | None = None):
         self._cfg = cfg
         self._g = graph
         self._emit = emit
         self._me = me_id
         self._stop = stop or threading.Event()
+
+    def _ensure_me(self) -> None:
+        """Resolve the account id lazily: at startup nobody may be signed in
+        yet, so it couldn't be read then."""
+        if not self._me:
+            self._me = _me_id(self._g)
 
     def poll(self) -> None:  # pragma: no cover - overridden
         raise NotImplementedError
@@ -235,6 +241,7 @@ class TeamsChatWatcher(_BaseWatcher):
         self._baseline_done = False
 
     def poll(self) -> None:
+        self._ensure_me()
         chats = self._g.get_all("/me/chats", params={"$expand": "lastMessagePreview", "$top": 50},
                                 max_items=200)
         events = []
@@ -281,6 +288,7 @@ class ChannelWatcher(_BaseWatcher):
     def poll(self) -> None:
         if self._denied:
             return
+        self._ensure_me()
         try:
             if not self._teams:
                 self._teams = self._g.get_all("/me/joinedTeams", params={"$select": "id,displayName"})
@@ -337,17 +345,16 @@ def start(cfg: Config, auth: TokenProvider) -> PluginClient:
     graph = GraphClient(auth)
     client = PluginClient(cfg.plugin_url, cfg.plugin_token)
     client.start(manifest(cfg))
-    me_id = _me_id(graph) if auth.signed_in() else ""
 
     watchers: list[_BaseWatcher] = []
     if "mail" in cfg.plugin_events:
-        watchers.append(MailWatcher(cfg, graph, client.emit, me_id))
+        watchers.append(MailWatcher(cfg, graph, client.emit))
     if "teams" in cfg.plugin_events:
-        watchers.append(TeamsChatWatcher(cfg, graph, client.emit, me_id))
+        watchers.append(TeamsChatWatcher(cfg, graph, client.emit))
     if "calendar" in cfg.plugin_events:
-        watchers.append(CalendarWatcher(cfg, graph, client.emit, me_id))
+        watchers.append(CalendarWatcher(cfg, graph, client.emit))
     if cfg.channels_enabled:
-        watchers.append(ChannelWatcher(cfg, graph, client.emit, me_id))
+        watchers.append(ChannelWatcher(cfg, graph, client.emit))
 
     for w in watchers:
         threading.Thread(target=w.run, name=w.name.replace(" ", "-"), daemon=True).start()

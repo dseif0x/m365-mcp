@@ -88,6 +88,11 @@ class TokenProvider:
         with self._lock:
             acct = self.account()
             if acct is None:
+                # Someone may have signed in since startup (e.g. `login` in
+                # another process wrote the cache); re-read it before giving up.
+                self._load()
+                acct = self.account()
+            if acct is None:
                 raise AuthError("not signed in: run `python -m m365_mcp login` once")
             result = self._app.acquire_token_silent(scopes, account=acct)
             self._save()
