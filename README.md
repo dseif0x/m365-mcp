@@ -67,18 +67,30 @@ OWA authenticates `service.svc` with a browser session (a bearer token for the
 not with an app registration. So instead of minting a token, you **capture** one
 real request the browser already made:
 
-1. In a browser signed in to https://outlook.office.com, open DevTools → Network.
+1. In a browser signed in to Outlook on the web — classic `outlook.office.com`
+   **or** the new `outlook.cloud.microsoft` (same backend) — open DevTools →
+   Network.
 2. Do something that hits the backend (open the Inbox) and click a request to
-   `/owa/service.svc`. Right-click → **Copy → Copy as cURL**.
-3. Hand it to the capturer, which extracts the token, cookies, canary and anchor
-   mailbox and stores them (0600) at `OWA_SESSION` (default `/data/owa_session.json`):
+   `/owa/service.svc`. Right-click → **Copy → Copy as cURL**, and save it to a file.
+3. Pipe that file to the capturer, which extracts the token, cookies, canary and
+   anchor mailbox and stores them (0600) at `OWA_SESSION` (default
+   `/data/owa_session.json`):
 
 ```
-# paste the cURL (end with Ctrl-D), or pass a file:
-M365_BACKEND=owa python -m m365_mcp owa-capture
+# Pipe a file with NO tty (-i, not -it). The bearer token is multi-KB and a
+# terminal paste into `exec -it` will truncate it — the capturer now rejects a
+# truncated token with this same advice.
+kubectl -n mcp exec -i deploy/m365-mcp-tu -- python -m m365_mcp owa-capture < request.curl
 # verify it against the live mailbox (lists mail folders):
-M365_BACKEND=owa python -m m365_mcp owa-check
+kubectl -n mcp exec -it deploy/m365-mcp-tu -- python -m m365_mcp owa-check
 ```
+
+**Which host?** Set `OWA_BASE` to the **token's audience** (`aud`), not the UI
+host. `owa-capture` prints the decoded `aud` and warns if `OWA_BASE` disagrees.
+For the new Outlook the UI is `outlook.cloud.microsoft` but the token audience —
+and so the `service.svc` host — is usually still `https://outlook.office.com`
+(the default). The new client is typically bearer-only (no `X-OWA-CANARY`), which
+the client handles.
 
 Tokens last ~1 hour and cookies longer; when the session expires a tool returns a
 clear "re-capture" error and you re-run `owa-capture`. (This is Strategy A — the

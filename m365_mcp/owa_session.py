@@ -25,6 +25,9 @@ Tokens live ~1 hour; cookies longer. When they expire the client raises a clear
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import datetime as dt
 import json
 import os
 import re
@@ -41,6 +44,40 @@ DEFAULT_USER_AGENT = (
 
 class OwaCaptureError(ValueError):
     """A pasted cURL/header block did not contain a usable OWA session."""
+
+
+def decode_jwt(token: str) -> dict | None:
+    """Decode a JWT's payload claims without verifying the signature (we only
+    read ``aud``/``exp``/the user for diagnostics). Returns None if it is not a
+    well-formed three-segment JWT — which is the tell-tale of a token that got
+    truncated when pasted into a terminal."""
+    parts = (token or "").split(".")
+    if len(parts) != 3 or not all(parts):
+        return None
+    try:
+        payload = parts[1]
+        payload += "=" * (-len(payload) % 4)  # restore base64 padding
+        return json.loads(base64.urlsafe_b64decode(payload))
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _looks_like_jwt(token: str) -> bool:
+    return decode_jwt(token) is not None
+
+
+def _token_summary(token: str) -> dict:
+    """aud / expiry / user from a bearer, for a safe-to-log capture summary."""
+    claims = decode_jwt(token)
+    if not claims:
+        return {}
+    exp = claims.get("exp")
+    return {
+        "aud": claims.get("aud"),
+        "appid": claims.get("appid"),
+        "user": claims.get("unique_name") or claims.get("upn") or claims.get("preferred_username"),
+        "expires": dt.datetime.fromtimestamp(exp, dt.timezone.utc).isoformat() if exp else None,
+    }
 
 
 @dataclass
@@ -93,10 +130,17 @@ class OwaSession:
         known = {k: data[k] for k in data if k in OwaSession.__dataclass_fields__}
         return OwaSession(**known)
 
+    def token_claims(self) -> dict:
+        """Decoded (unverified) bearer claims, empty if absent/not a JWT."""
+        return _token_summary(self.bearer)
+
     def redacted(self) -> dict:
-        """A safe-to-log view: lengths and presence, never the secrets."""
+        """A safe-to-log view: lengths and presence, plus the bearer's aud/exp/
+        user (not the secrets themselves)."""
         return {
             "has_bearer": bool(self.bearer),
+            "bearer_is_jwt": _looks_like_jwt(self.bearer),
+            "token": self.token_claims(),
             "has_canary": bool(self.canary),
             "cookie_count": len(self.cookies),
             "anchor_mailbox": self.anchor_mailbox,
@@ -121,14 +165,28 @@ def _cookies_from_header(value: str) -> dict[str, str]:
     return out
 
 
-# -H 'name: value'  /  --header "name: value"  /  -H name:value  (tolerant)
-_HEADER_RE = re.compile(
-    r"""(?:-H|--header)\s+(?P<q>['"])(?P<kv>.*?)(?<!\\)(?P=q)""",
-    re.DOTALL,
-)
+# -H 'name: value'  /  --header "name: value"  (tolerant). NOT re.DOTALL on
+# purpose: a header value must stay on its own line, so a token truncated by a
+# terminal paste can't silently swallow the next `-H ...` into its value.
+_HEADER_RE = re.compile(r"""(?:-H|--header)\s+(?P<q>['"])(?P<kv>[^\n]*?)(?<!\\)(?P=q)""")
 # -b/--cookie carry the cookie jar on some exports instead of a Cookie header.
-_COOKIE_FLAG_RE = re.compile(r"""(?:-b|--cookie)\s+(?P<q>['"])(?P<v>.*?)(?<!\\)(?P=q)""", re.DOTALL)
+_COOKIE_FLAG_RE = re.compile(r"""(?:-b|--cookie)\s+(?P<q>['"])(?P<v>[^\n]*?)(?<!\\)(?P=q)""")
 _URL_RE = re.compile(r"""\bcurl\s+(?P<q>['"]?)(?P<url>https?://[^\s'"]+)(?P=q)""")
+
+
+def _check_truncation(text: str, bearer: str) -> None:
+    """The common failure: a huge cURL pasted into `kubectl exec -it` is chopped
+    by the terminal's line limit mid-token. If the raw text clearly carried an
+    Authorization bearer but we did not recover a well-formed JWT, say so with
+    the fix rather than saving a corrupt session."""
+    mentions_bearer = re.search(r"authorization:\s*bearer\s", text, re.IGNORECASE)
+    if mentions_bearer and not _looks_like_jwt(bearer):
+        raise OwaCaptureError(
+            "the Authorization bearer looks truncated or malformed (not a complete "
+            "JWT). Pasting a multi-kilobyte cURL into an interactive shell usually "
+            "chops it. Capture to a file and pipe it with NO tty:\n"
+            "    kubectl -n mcp exec -i deploy/<name> -- python -m m365_mcp owa-capture < request.curl"
+        )
 
 
 def parse_curl(text: str, *, base: str = "https://outlook.office.com") -> OwaSession:
@@ -163,7 +221,9 @@ def parse_curl(text: str, *, base: str = "https://outlook.office.com") -> OwaSes
     bearer = ""
     auth = headers.get("authorization", "")
     if auth.lower().startswith("bearer "):
-        bearer = auth.split(" ", 1)[1].strip()
+        # A JWT has no internal whitespace; drop any that a paste introduced.
+        bearer = "".join(auth.split(" ", 1)[1].split())
+    _check_truncation(norm, bearer)
 
     um = _URL_RE.search(norm)
     if um:
@@ -204,7 +264,8 @@ def parse_headers_block(text: str, *, base: str = "https://outlook.office.com") 
     cookies = _cookies_from_header(headers.get("cookie", ""))
     bearer = ""
     if headers.get("authorization", "").lower().startswith("bearer "):
-        bearer = headers["authorization"].split(" ", 1)[1].strip()
+        bearer = "".join(headers["authorization"].split(" ", 1)[1].split())
+    _check_truncation(text, bearer)
     session = OwaSession(
         cookies=cookies,
         bearer=bearer,
