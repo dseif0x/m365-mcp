@@ -1,0 +1,77 @@
+# Reference manifests. In the Flux repo these live under clusters/homelab/apps,
+# the image is pinned by digest, the Secret is a SealedSecret, and the token
+# cache sits on a small PersistentVolumeClaim so it survives restarts.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcp
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: m365-mcp-data
+  namespace: mcp
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 64Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: m365-mcp
+  namespace: mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate   # RWO token-cache volume
+  selector:
+    matchLabels: { app: m365-mcp }
+  template:
+    metadata:
+      labels: { app: m365-mcp }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: m365-mcp
+          image: ghcr.io/dseif0x/m365-mcp:latest # pinned by digest via Flux
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - secretRef: { name: m365-mcp }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 25m, memory: 96Mi }
+            limits: { memory: 256Mi }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: m365-mcp-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: m365-mcp
+  namespace: mcp
+spec:
+  selector: { app: m365-mcp }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

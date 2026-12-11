@@ -1,0 +1,8 @@
+.deps/
+.venv/
+__pycache__/
+*.pyc
+secrets/
+*.key
+token_cache.json
+.pytest_cache/

@@ -1,0 +1,22 @@
+[project]
+name = "m365-mcp"
+version = "0.1.0"
+description = "MCP server + agents-operator plugin for Microsoft 365 (Outlook mail, Teams, calendar) over Microsoft Graph, device-code auth"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.13.0,<2",
+    "msal>=1.28.0,<2",
+    "requests>=2.31.0",
+    "uvicorn>=0.30.0",
+    "starlette>=0.37.0",
+]
+
+[project.scripts]
+m365-mcp = "m365_mcp.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

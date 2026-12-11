@@ -1,0 +1,8 @@
+.deps/
+.venv/
+.git/
+__pycache__/
+deploy/
+tests/
+*.md
+.pytest_cache/

@@ -1,0 +1,36 @@
+# Network policy for m365-mcp. Adjust the ingress source to the namespace your
+# agent sessions run in; egress is DNS, the hub, and Microsoft (443).
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: m365-mcp
+  namespace: mcp
+spec:
+  podSelector:
+    matchLabels: { app: m365-mcp }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agents-operator
+      ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    # DNS
+    - to:
+        - namespaceSelector: {}
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # the agents-operator hub (plugin manifest + events)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agents-operator
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # Microsoft login + Graph (HTTPS)
+    - ports:
+        - { protocol: TCP, port: 443 }
