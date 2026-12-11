@@ -84,8 +84,8 @@ def manifest(cfg: Config) -> dict[str, Any]:
                        "description": "A new message in a Teams team channel",
                        "example": _channel_example()})
     out: dict[str, Any] = {
-        "name": "microsoft365",
-        "title": "Microsoft 365",
+        "name": cfg.plugin_name,
+        "title": cfg.plugin_title,
         "description": "Outlook mail, Teams chats and calendar of a Microsoft 365 account",
         "version": __version__,
         "events": events,

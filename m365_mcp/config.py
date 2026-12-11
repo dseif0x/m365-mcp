@@ -66,6 +66,11 @@ class Config:
     plugin_calendar_future_days: int = 60
     # The URL agent sessions reach this server's /mcp at (sent in the manifest).
     plugin_mcp_url: str = ""
+    # The plugin's machine name and display title in the manifest. Override when
+    # running more than one instance (e.g. one per Microsoft account), so each
+    # registers distinctly and gets its own "Plugin: <title>" MCP account.
+    plugin_name: str = "microsoft365"
+    plugin_title: str = "Microsoft 365"
 
     @property
     def authority(self) -> str:
@@ -118,4 +123,6 @@ class Config:
             plugin_calendar_past_days=int(os.environ.get("PLUGIN_CALENDAR_PAST_DAYS", "1")),
             plugin_calendar_future_days=int(os.environ.get("PLUGIN_CALENDAR_FUTURE_DAYS", "60")),
             plugin_mcp_url=os.environ.get("PLUGIN_MCP_URL", "").strip(),
+            plugin_name=os.environ.get("M365_PLUGIN_NAME", "").strip() or "microsoft365",
+            plugin_title=os.environ.get("M365_PLUGIN_TITLE", "").strip() or "Microsoft 365",
         )

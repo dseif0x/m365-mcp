@@ -109,3 +109,15 @@ def test_channel_event():
     assert ev["dedupe_key"] == "teamschan:c1:m9"
     assert ev["data"]["team_name"] == "Engineering"
     assert "Channel: General" in ev["text"]
+
+
+def test_manifest_name_title_configurable():
+    from m365_mcp.config import Config
+    from m365_mcp.plugin import manifest
+    m = manifest(Config(plugin_name="microsoft365-tu", plugin_title="Microsoft 365 (TU)",
+                        plugin_events=("mail", "teams", "calendar")))
+    assert m["name"] == "microsoft365-tu"
+    assert m["title"] == "Microsoft 365 (TU)"
+    types = {e["type"] for e in m["events"]}
+    assert "mail.received" in types and "teams.message" in types
+    assert "teams.channel.message" not in types  # channels off by default
