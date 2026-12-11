@@ -59,12 +59,17 @@ class OwaCalendarClient:
 
     def list_events(self, start: str, end: str, limit: int = 50) -> list[dict]:
         limit = min(max(limit, 1), 100)
+        # The calendar view is a *paging view* in OWA's JSON — it goes under
+        # "Paging" (like IndexedPageView/SeekToConditionPageView), NOT a separate
+        # "CalendarView" key. As a top-level key the server ignores it and does a
+        # plain FindItem, returning recurring-series masters at their original
+        # dates instead of occurrences in [start, end].
         body = {
             "ItemShape": EVENT_SHAPE,
             "ParentFolderIds": [distinguished_folder("calendar")],
             "Traversal": "Shallow",
-            "CalendarView": {"__type": t("CalendarView"), "StartDate": start,
-                             "EndDate": end, "MaxEntriesReturned": limit},
+            "Paging": {"__type": t("CalendarView"), "StartDate": start,
+                       "EndDate": end, "MaxEntriesReturned": limit},
         }
         resp = self._o.action("FindItem", envelope("FindItemRequest", body), app="Calendar")
         msgs = OwaClient.response_messages(resp)
@@ -179,3 +184,28 @@ def _field_name(uri: str) -> str:
     """The item field name an (enum) FieldURI sets. Enum FieldURIs are already
     the bare name (``Start``); tolerate a legacy ``calendar:Start`` too."""
     return uri.split(":", 1)[1] if ":" in uri else uri
+
+
+def event_change(s: dict, change: str) -> dict:
+    """A `calendar.event.<change>` plugin event from an OWA summary — identical
+    shape to :func:`m365_mcp.calendar.event_change`."""
+    from .util import dedupe_key, rfc3339
+
+    title = s.get("subject") or "(no title)"
+    lines = [f"Calendar event {change}: {title}", f"Start: {s.get('start')}", f"End: {s.get('end')}"]
+    if s.get("location"):
+        lines.append(f"Location: {s['location']}")
+    if s.get("organizer"):
+        lines.append(f"Organizer: {s['organizer']}")
+    version = "" if change == "deleted" else (s.get("change_key") or "")
+    return {
+        "type": f"calendar.event.{change}",
+        "dedupe_key": dedupe_key("cal:", f"{s.get('id')}:{change}:{version}"),
+        "subject": f"Event {change}: {title}",
+        "text": "\n".join(lines),
+        "data": {"id": s.get("id"), "subject": title, "start": s.get("start"),
+                 "end": s.get("end"), "location": s.get("location", ""),
+                 "organizer": s.get("organizer", ""), "attendees": s.get("attendees") or [],
+                 "change": change, "web_link": s.get("web_link")},
+        "occurred_at": rfc3339(s.get("start") or ""),
+    }

@@ -285,8 +285,8 @@ def main() -> None:
     app.add_route("/healthz", healthz, methods=["GET"])
 
     if cfg.plugin_enabled and cfg.use_owa:
-        # The plugin watchers poll Graph; they do not run on the OWA backend yet.
-        log.warning("plugin mode off: event push is not supported on the OWA backend")
+        from . import owa_plugin
+        owa_plugin.start(cfg)
     elif cfg.plugin_enabled:
         from . import plugin
         plugin.start(cfg, auth)
