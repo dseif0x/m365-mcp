@@ -58,23 +58,22 @@ class OwaCalendarClient:
         self._o = owa
 
     def list_events(self, start: str, end: str, limit: int = 50) -> list[dict]:
+        """List events in [start, end]. The new Outlook uses the dedicated
+        `GetCalendarView` action (expands recurrences) — NOT FindItem+CalendarView
+        — with a `CalendarId`/`RangeStart`/`RangeEnd` body and the result in
+        `Body.Items`. Captured from real traffic."""
         limit = min(max(limit, 1), 100)
-        # CalendarView is a top-level sibling of ItemShape (NOT a "Paging" view —
-        # under Paging the server throws MemberAccessException). Its JSON key is
-        # the element name "CalendarView" while __type is the schema *type* name
-        # "CalendarViewType" (same element/type split as FolderShape ->
-        # FolderResponseShape). A wrong __type makes the server ignore the view
-        # and return recurring-series masters at their original dates.
         body = {
-            "ItemShape": EVENT_SHAPE,
-            "ParentFolderIds": [distinguished_folder("calendar")],
-            "Traversal": "Shallow",
-            "CalendarView": {"__type": t("CalendarViewType"), "StartDate": start,
-                             "EndDate": end, "MaxEntriesReturned": limit},
+            "CalendarId": {"__type": t("TargetFolderId"),
+                           "BaseFolderId": distinguished_folder("calendar")},
+            "RangeStart": _range_time(start),
+            "RangeEnd": _range_time(end),
+            "ClientSupportsIrm": True,
+            "OptimizeExtendedPropertyLoading": True,
         }
-        resp = self._o.action("FindItem", envelope("FindItemRequest", body), app="Calendar")
-        msgs = OwaClient.response_messages(resp)
-        items = (((msgs[0] if msgs else {}).get("RootFolder") or {}).get("Items")) or []
+        resp = self._o.action("GetCalendarView",
+                              envelope("GetCalendarViewRequest", body), app="Calendar")
+        items = (resp.get("Body") or {}).get("Items") or []
         return [summary(e) for e in items[:limit]]
 
     def get_event(self, event_id: str) -> dict:
@@ -179,6 +178,20 @@ class OwaCalendarClient:
         got = _first_item(self._o.action("GetItem", envelope(
             "GetItemRequest", {"ItemShape": shape, "ItemIds": [item_id(event_id)]}), app="Calendar"))
         return ((got or {}).get("ItemId") or {}).get("ChangeKey")
+
+
+def _range_time(value: str) -> str:
+    """GetCalendarView wants a naive local datetime (no zone suffix), interpreted
+    in the request's TimeZoneContext — which we send as UTC. Normalise an ISO
+    input (with or without a trailing Z/offset) to `YYYY-MM-DDTHH:MM:SS.000` in
+    UTC. Falls back to the raw value if it can't be parsed."""
+    try:
+        d = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value
+    if d.tzinfo is not None:
+        d = d.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    return d.strftime("%Y-%m-%dT%H:%M:%S.000")
 
 
 def _field_name(uri: str) -> str:
