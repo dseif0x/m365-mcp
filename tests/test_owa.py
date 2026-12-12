@@ -385,20 +385,27 @@ def test_mail_set_read_fetches_change_key_then_updates():
 # Calendar mapping
 # --------------------------------------------------------------------------
 
-def test_calendar_list_uses_calendarview():
+def get_calendar_view_response(items):
+    # GetCalendarView returns Items directly on Body (like FindConversation)
+    return {"Body": {"ResponseCode": "NoError", "ResponseClass": "Success", "Items": items}}
+
+
+def test_calendar_list_uses_getcalendarview():
     ev = {"ItemId": {"Id": "E1"}, "Subject": "Standup",
           "Start": "2026-12-11T09:00:00Z", "End": "2026-12-11T09:15:00Z",
           "Location": "Room 1", "IsAllDayEvent": False,
           "Organizer": {"Mailbox": {"Name": "Ann", "EmailAddress": "ann@x.com"}}}
-    c = make_client([find_item_response([ev])])
+    c = make_client([get_calendar_view_response([ev])])
     out = OwaCalendarClient(c).list_events("2026-12-11T00:00:00Z", "2026-12-12T00:00:00Z")
-    body = c._http.posts[0]["json"]["Body"]
-    # CalendarView is a top-level sibling of ItemShape (not a "Paging" view —
-    # that 500s), with __type = the schema TYPE name "CalendarViewType".
-    assert "Paging" not in body
-    assert body["CalendarView"]["__type"] == "CalendarViewType:#Exchange"
-    assert body["CalendarView"]["StartDate"] == "2026-12-11T00:00:00Z"
-    assert body["CalendarView"]["EndDate"] == "2026-12-12T00:00:00Z"
+    post = c._http.posts[0]
+    assert post["params"]["action"] == "GetCalendarView"
+    body = post["json"]["Body"]
+    # Dedicated GetCalendarView action: CalendarId + RangeStart/RangeEnd (naive,
+    # UTC, ".000"), result in Body.Items — not FindItem/CalendarView.
+    assert body["CalendarId"]["BaseFolderId"]["Id"] == "calendar"
+    assert body["RangeStart"] == "2026-12-11T00:00:00.000"
+    assert body["RangeEnd"] == "2026-12-12T00:00:00.000"
+    assert "CalendarView" not in body and "ItemShape" not in body
     assert out[0]["organizer"] == "Ann <ann@x.com>"
     assert out[0]["location"] == "Room 1"
 
